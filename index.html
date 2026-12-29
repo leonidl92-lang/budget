@@ -132,8 +132,8 @@ const profileFields=p=>field('salary','Зарплата на руки',p.salary|
 const profileData=f=>{const day=+f.day.value;return{salary:num(f.salary.value),salary_day:day,savings_plan:num(f.plan.value),next_salary:iso(nextDay(day))}};
 function setup(){
  $('nav').hidden=true;
- $('view').innerHTML=`<h1>Почнімо</h1><p class="mut">Три запитання, далі додасте рахунки й платежі.</p><form id="setup">${profileFields({})}<button class="wide pri">Далі</button><div class="err"></div></form>`;
- $('setup').onsubmit=async e=>{e.preventDefault();try{const d=profileData(e.target.elements);tab='money';await save(n=>n.profile={...d,period_start:iso(today()),carry_over:0});render()}catch(x){e.target.querySelector('.err').textContent='Не вдалося зберегти.'}};
+ $('view').innerHTML=`<h1>Почнімо</h1><p class="mut">Три запитання, далі додасте рахунки й платежі.</p><form id="setup">${profileFields({})}<button class="wide pri">Далі</button><div class="err"></div></form><button class="wide" data-act="out">Вийти</button>`;
+ $('setup').onsubmit=async e=>{e.preventDefault();try{const d=profileData(e.target.elements);tab='money';await save(n=>n.profile={...d,period_start:iso(today()),carry_over:0});render()}catch(x){e.target.querySelector('.err').textContent='Не вдалося зберегти. Код помилки: '+(x.code||x.message||'невідомий')+'. Спробуйте «Вийти» та увійти знову.'}};
 }
 function accountForm(id){
  const a=S.accounts.find(x=>x.id===id)||{kind:'bank',currency:'PLN',rate:1,include:true,reserve:0,amount:''};
@@ -182,6 +182,8 @@ sb.auth.onAuthStateChange((ev,session)=>{const id=session?.user.id||null;if(id==
   if(!id){S={profile:null,accounts:[],payments:[]};ver=0;key=null;$('dlg').close?.();return auth()}
   key=await idb('readonly',s=>s.get(email)).catch(()=>null);
   if(!key)return sb.auth.signOut({scope:'local'});
+  const u=await sb.auth.getUser?.();
+  if(u?.error&&[401,403].includes(u.error.status))return sb.auth.signOut({scope:'local'});
   refresh();
  },0)});
 </script>
