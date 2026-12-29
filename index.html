@@ -12,7 +12,7 @@
 :root{color-scheme:dark;--bg:#0e1020;--card:#181b30;--ink:#eef0ff;--mut:#9aa0c3;--line:#2a2e4a;--acc:#8b7cf6;--bad:#ff7a85}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
 main{max-width:520px;margin:auto;padding:calc(16px + env(safe-area-inset-top)) 14px calc(100px + env(safe-area-inset-bottom))}
-h1{font-size:22px}h2{font-size:15px;color:var(--mut);margin:20px 0 8px}
+h1{font-size:22px}.bad{color:var(--bad)}textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:12px}h2{font-size:15px;color:var(--mut);margin:20px 0 8px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:6px 14px;margin-bottom:10px}
 .glow{background:linear-gradient(135deg,#4b3fc4,#8a3fb0 60%,#b8477f);border-radius:24px;padding:20px;margin-bottom:10px}.big{font-size:38px;font-weight:700}
 .row{display:flex;gap:10px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}.row:last-child{border:0}.grow{flex:1;min-width:0}.mut{color:var(--mut);font-size:13px}
@@ -24,10 +24,15 @@ nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#14162a;borde
 nav button{flex:1;border:0;background:none;padding:13px 0;font-size:15px}nav .on{background:#8b7cf62b;color:#c9c0ff}
 dialog{width:min(92vw,420px);background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:18px}
 .err{color:var(--bad);min-height:1.4em}
+main{position:relative}h1{padding-right:56px}
+#me{position:absolute;right:14px;top:calc(14px + env(safe-area-inset-top));width:44px;height:44px;border-radius:50%;padding:0;font-weight:700;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#6d5ef0,#b25ad9);border:0}
+#me[hidden],#menu[hidden]{display:none}
+#menu{position:absolute;right:14px;top:calc(64px + env(safe-area-inset-top));width:min(300px,calc(100% - 28px));background:#20233d;border:1px solid var(--line);border-radius:18px;box-shadow:0 14px 40px #000a;padding:6px;z-index:5}
+#menu button{display:block;width:100%;text-align:left;background:none;border:0;padding:13px 12px}#menu .info{padding:10px 12px;border-bottom:1px solid var(--line);margin-bottom:4px;overflow-wrap:anywhere}#menu .bad{color:var(--bad)}
 </style>
 </head>
 <body>
-<main id="view">Завантажую…</main>
+<main><button id="me" data-act="menu" aria-label="Мій акаунт" hidden></button><div id="menu" hidden></div><div id="view">Завантажую…</div></main>
 <nav id="nav" hidden></nav>
 <dialog id="dlg"></dialog>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -77,7 +82,7 @@ const upsert=(list,id,row)=>{const x=list.find(o=>o.id===id);if(x)Object.assign(
 async function refresh(){try{await load();if(uid)render()}catch(e){$('view').innerHTML='<p>Не вдалося завантажити дані.</p><button class="wide" data-act="retry">Спробувати ще раз</button>'}}
 
 function auth(msg=''){
- $('nav').hidden=true;
+ $('nav').hidden=true;$('me').hidden=true;$('menu').hidden=true;
  $('view').innerHTML=`<h1>Мій бюджет</h1><p class="mut">Скільки можна витрачати щодня до зарплати.</p>
  <form id="auth"><label>Email<input name="email" type="email" autocomplete="email" required></label><label>Пароль (щонайменше 8 символів)<input name="password" type="password" minlength="8" autocomplete="current-password" required></label>
  <button class="wide pri" value="in">Увійти</button><button class="wide" value="up">Зареєструватися</button><div class="err">${esc(msg)}</div></form>
@@ -93,6 +98,13 @@ function auth(msg=''){
   busy=false;};
 }
 
+function showMe(){$('me').hidden=false;$('me').textContent=(email[0]||'?').toUpperCase()}
+function menu(){
+ const m=$('menu');if(!m.hidden){m.hidden=true;return}
+ const p=S.profile;
+ m.innerHTML=`<div class="info"><b>${esc(email)}</b>${p?`<div class="mut">Зарплата ${fmt(p.salary)} zł, ${p.salary_day}-го числа<br>Відкласти за період: ${fmt(p.savings_plan)} zł</div>`:''}<div class="mut">Дані зашифровані на вашому пристрої</div></div>${p?'<button data-act="settings">Налаштування</button>':''}<button data-act="out">Вийти</button><button class="bad" data-act="delete">Видалити акаунт</button>`;
+ m.hidden=false;
+}
 function calc(){
  const p=S.profile,t=today();
  const cash=round(S.accounts.filter(a=>a.include).reduce((x,a)=>x+(a.amount-a.reserve)*a.rate*(a.kind==='debt'?-1:1),0));
@@ -106,14 +118,14 @@ function calc(){
 const payRow=(x,done)=>`<div class="row"><input type="checkbox" data-pay="${x.id}" ${done?'checked':''} aria-label="Сплачено: ${esc(x.name)}"><div class="grow" data-act="payment" data-id="${x.id}">${esc(x.name)}<div class="mut">${x.day?'до '+x.day+'-го':'без дати'}</div></div><div>${fmt(x.amount)}</div></div>`;
 function render(){
  if(!S.profile||!S.profile.next_salary)return setup();
- $('nav').hidden=false;
+ $('nav').hidden=false;showMe();
  $('nav').innerHTML=[['home','Огляд'],['payments','Платежі'],['money','Гроші']].map(([k,v])=>`<button data-tab="${k}" class="${tab===k?'on':''}">${v}</button>`).join('');
  const c=calc();let h='';
  if(tab==='home')h=`<h1>Мій бюджет</h1><div class="glow">Можливі щоденні витрати<div class="big">${fmt(c.perDay)} zł</div>Вільно: ${fmt(c.free)} zł · днів до зарплати: ${c.days}</div>
   <div class="card"><div class="row"><div class="grow">Є зараз</div>${fmt(c.cash)}</div><div class="row"><div class="grow">Ще сплатити</div>${fmt(c.unpaid)}</div><div class="row"><div class="grow">Відкласти</div>${fmt(c.p.savings_plan)}</div></div>
   <h2>Ще не сплачено</h2><div class="card">${c.due.map(x=>payRow(x)).join('')||'<div class="row mut">Нічого. Додайте платежі у вкладці «Платежі».</div>'}</div>
   ${c.done.length?`<h2>Сплачено</h2><div class="card">${c.done.map(x=>payRow(x,true)).join('')}</div>`:''}
-  <button class="wide pri" data-act="salary">Прийшла зарплата</button><button class="wide" data-act="settings">Налаштування</button><button class="wide" data-act="out">Вийти</button><button class="wide" data-act="delete">Видалити акаунт</button>`;
+  ${envBlock()}<button class="wide pri" data-act="salary">Прийшла зарплата</button>`;
  else if(tab==='payments')h=`<h1>Платежі</h1><button class="wide pri" data-act="payment">Додати платіж</button><div class="card">${S.payments.map(x=>payRow(x,x.paid_period===c.p.period_start)).join('')||'<div class="row mut">Наприклад: оренда, кредит, інтернет</div>'}</div>`;
  else h=`<h1>Гроші</h1><button class="wide pri" data-act="account">Додати рахунок чи готівку</button><div class="card">${S.accounts.map(a=>`<div class="row" data-act="account" data-id="${a.id}"><div class="grow">${esc(a.name)}<div class="mut">${a.kind==='debt'?'борг':a.kind==='cash'?'готівка':'рахунок'}${a.include?'':' · не враховується'}</div></div><div>${a.kind==='debt'?'−':''}${fmt(a.amount)} ${esc(a.currency)}</div></div>`).join('')||'<div class="row mut">Поки порожньо</div>'}</div>`;
  $('view').innerHTML=h;
@@ -131,9 +143,9 @@ const field=(n,l,v='',x='inputmode="decimal"')=>`<label>${l}<input name="${n}" v
 const profileFields=p=>field('salary','Зарплата на руки',p.salary||'','inputmode="decimal" required')+field('day','День зарплати (1–31)',p.salary_day||'','type="number" min="1" max="31" required')+field('plan','Скільки відкласти за період',p.savings_plan||0);
 const profileData=f=>{const day=+f.day.value;return{salary:num(f.salary.value),salary_day:day,savings_plan:num(f.plan.value),next_salary:iso(nextDay(day))}};
 function setup(){
- $('nav').hidden=true;
- $('view').innerHTML=`<h1>Почнімо</h1><p class="mut">Три запитання, далі додасте рахунки й платежі.</p><form id="setup">${profileFields({})}<button class="wide pri">Далі</button><div class="err"></div></form><button class="wide" data-act="out">Вийти</button>`;
- $('setup').onsubmit=async e=>{e.preventDefault();try{const d=profileData(e.target.elements);tab='money';await save(n=>n.profile={...d,period_start:iso(today()),carry_over:0});render()}catch(x){e.target.querySelector('.err').textContent='Не вдалося зберегти. Код помилки: '+(x.code||x.message||'невідомий')+'. Спробуйте «Вийти» та увійти знову.'}};
+ $('nav').hidden=true;showMe();
+ $('view').innerHTML=`<h1>Почнімо</h1><p class="mut">Три запитання, далі додасте рахунки й платежі.</p><form id="setup">${profileFields({})}<button class="wide pri">Далі</button><div class="err"></div></form>`;
+ $('setup').onsubmit=async e=>{e.preventDefault();try{const d=profileData(e.target.elements);tab='money';await save(n=>n.profile={...d,period_start:iso(today()),carry_over:0});render()}catch(x){e.target.querySelector('.err').textContent='Не вдалося зберегти. Код помилки: '+(x.code||x.message||'невідомий')+'. Спробуйте вийти (кнопка вгорі праворуч) та увійти знову.'}};
 }
 function accountForm(id){
  const a=S.accounts.find(x=>x.id===id)||{kind:'bank',currency:'PLN',rate:1,include:true,reserve:0,amount:''};
@@ -162,9 +174,12 @@ async function toggle(id,on){
 }
 document.addEventListener('change',e=>{if(e.target.dataset.pay)toggle(e.target.dataset.pay,e.target.checked)});
 document.addEventListener('click',async e=>{
- const b=e.target.closest('[data-tab],[data-act]');if(!b||e.target.dataset.pay)return;
+ const b=e.target.closest('[data-tab],[data-act]');
+ if(!b?.matches('[data-act=menu]'))$('menu').hidden=true;
+ if(!b||e.target.dataset.pay)return;
  const{tab:t,act,id}=b.dataset;
  if(t){tab=t;render()}
+ else if(act==='menu')menu();
  else if(act==='retry')refresh();
  else if(act==='out'){await idb('readwrite',s=>s.clear());await sb.auth.signOut()}
  else if(act==='account')accountForm(id);
@@ -186,6 +201,52 @@ sb.auth.onAuthStateChange((ev,session)=>{const id=session?.user.id||null;if(id==
   if(u?.error&&[401,403].includes(u.error.status))return sb.auth.signOut({scope:'local'});
   refresh();
  },0)});
+const X={list:()=>S.envelopes||[],start:()=>S.profile.period_start,save:async l=>{await save(n=>n.envelopes=l);render()},needDaily:true,
+ verdict(price,daily){const c=calc(),p=c.p,regular=S.payments.reduce((a,x)=>a+ +x.amount,0),after=c.free-price;
+  const facts=`є зараз ${fmt(c.cash)} zł; вільно до зарплати ${fmt(c.free)} zł на ${c.days} дн.; зарплата ${fmt(p.salary)} zł; регулярні платежі ${fmt(regular)} zł/міс; повсякденні ${fmt(daily)} zł/міс; відкладаю ${fmt(p.savings_plan)} zł за період.`;
+  let html;
+  if(after>=0)html=`<p><b>Грошей вистачає вже зараз.</b><br>Щоденні витрати до зарплати: ${fmt(c.perDay)} → <b>${fmt(c.days?after/c.days:after)} zł</b>.</p>`;
+  else{const rest=p.salary-regular-p.savings_plan-daily,n=Math.ceil(-after/rest);
+   html=rest>0?`<p><b>Зараз бракує ${fmt(-after)} zł.</b><br>Якщо відкладати залишок (${fmt(rest)} zł на місяць), вистачить приблизно через ${n} зарплат(и).</p>`:`<p class="bad"><b>Зараз бракує ${fmt(-after)} zł,</b> а з зарплати нічого не лишається. Відкласти не вийде без змін у витратах.</p>`}
+  return{html,facts};
+ }};
+// конверти та «чи можу купити»
+const envSpent=e=>Math.round(e.spent.filter(x=>x.on>=X.start()).reduce((a,x)=>a+x.sum,0)*100)/100;
+function envBlock(){
+ return `<h2>Конверти</h2>${X.list().map(e=>{const s=envSpent(e),left=Math.round((e.limit-s)*100)/100;
+  return `<div class="card" style="padding:12px 14px"><div style="display:flex;gap:10px;align-items:center"><div style="flex:1;min-width:0;cursor:pointer" data-env="edit" data-id="${e.id}">${esc(e.name)} ✎<div class="mut">${fmt(s)} з ${fmt(e.limit)} zł · ${left<0?'понад ліміт '+fmt(-left):'лишилось '+fmt(left)}</div></div><button data-env="add" data-id="${e.id}">+ Витрата</button></div><div style="height:8px;border-radius:4px;background:var(--line);margin-top:8px"><div style="height:8px;border-radius:4px;width:${Math.min(100,s/(e.limit||1)*100)}%;background:var(${left<0?'--bad':'--acc'})"></div></div></div>`}).join('')}<button class="wide" data-env="new">Додати конверт (продукти, розваги…)</button><button class="wide" data-env="buy">Чи можу купити?</button>`;
+}
+function sheet(html){
+ const d=document.createElement('dialog');d.innerHTML=html;document.body.appendChild(d);
+ d.addEventListener('close',()=>d.remove());
+ d.addEventListener('click',e=>{if(e.target.dataset.x==='close')d.close()});
+ d.showModal();return d;
+}
+const closeBtn='<button type="button" class="wide" data-x="close">Закрити</button>';
+function envForm(kind,id){
+ const e=X.list().find(o=>o.id===id),last=e&&e.spent[e.spent.length-1];
+ const d=sheet(`<form>${kind==='add'?`<label>${esc(e.name)}: скільки витратили, zł<input name="sum" inputmode="decimal" required autofocus></label>`
+  :`<label>Назва<input name="name" value="${esc(e?.name||'')}" required></label><label>Ліміт на період, zł<input name="limit" inputmode="decimal" value="${e?.limit||''}" required></label>${last?`<label><input type="checkbox" name="undo" style="width:auto;display:inline"> Скасувати останню витрату (${fmt(last.sum)})</label>`:''}${e?'<label><input type="checkbox" name="del" style="width:auto;display:inline"> Видалити конверт</label>':''}`}<button class="wide pri">Зберегти</button>${closeBtn}<div class="err bad"></div></form>`);
+ let saving=false;
+ d.querySelector('form').onsubmit=async ev=>{ev.preventDefault();if(saving)return;const f=ev.target.elements,list=JSON.parse(JSON.stringify(X.list())),o=list.find(x=>x.id===id);
+  if(kind==='add'){const sum=num(f.sum.value);if(sum<=0)return;const now=new Date(),cut=new Date(now-100*864e5).toISOString().slice(0,10);o.spent=[...o.spent.filter(x=>x.on>=cut),{sum,on:iso(now)}]}
+  else if(f.del?.checked)list.splice(list.indexOf(o),1);
+  else{const row={name:f.name.value.trim(),limit:num(f.limit.value)};if(o){Object.assign(o,row);if(f.undo?.checked)o.spent.pop()}else list.push({id:'e'+Date.now().toString(36),...row,spent:[]})}
+  saving=true;try{await X.save(list);d.close()}catch(x){saving=false;d.querySelector('.err').textContent='Не вдалося зберегти.'}};
+}
+function buyForm(){
+ const d=sheet(`<form><label>Що хочете купити<input name="what" placeholder="Ігровий комп'ютер"></label><label>Ціна, zł<input name="price" inputmode="decimal" required></label>${X.needDaily?`<label>Повсякденні витрати за місяць, zł<input name="daily" inputmode="decimal" value="${X.list().reduce((a,e)=>a+e.limit,0)||''}" required></label>`:''}<button class="wide pri">Порахувати</button><div class="res"></div><button type="button" class="wide ai" hidden>Запитати свій ШІ</button>${closeBtn}</form>`);
+ const form=d.querySelector('form'),res=d.querySelector('.res'),ai=d.querySelector('.ai');
+ form.onsubmit=ev=>{ev.preventDefault();const f=form.elements,price=num(f.price.value);if(price<=0)return;
+  const r=X.verdict(price,f.daily?num(f.daily.value):0);res.innerHTML=r.html;ai.hidden=false;
+  const text=`Допоможи вирішити, чи варто зараз купувати: ${f.what.value.trim()||'покупку'} за ${fmt(price)} zł.\nМої дані: ${r.facts}\nОціни ризики, запропонуй альтернативи й постав мені 2–3 запитання. Відповідай українською.`;
+  ai.onclick=async()=>{
+   try{if(navigator.share){await navigator.share({text});return}}catch(e){if(e.name==='AbortError')return}
+   try{await navigator.clipboard.writeText(text);ai.textContent='Скопійовано. Вставте у свій ШІ'}catch(e){res.innerHTML+=`<textarea readonly rows="7" style="width:100%">${esc(text)}</textarea><div class="mut">Скопіюйте текст і вставте у свій ШІ.</div>`}
+  };
+ };
+}
+document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-env]');if(!b)return;const k=b.dataset.env;if(k==='buy')buyForm();else envForm(k,b.dataset.id)});
 </script>
 </body>
 </html>
