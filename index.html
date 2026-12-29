@@ -44,24 +44,53 @@ const dayIn=(y,m,d)=>new Date(y,m,Math.min(d,new Date(y,m+1,0).getDate()));
 const nextDay=day=>{const t=today();let d=dayIn(t.getFullYear(),t.getMonth(),day);if(d<=t)d=dayIn(t.getFullYear(),t.getMonth()+1,day);return d};
 if(!window.supabase){$('view').textContent='Не вдалося завантажити. Перевірте інтернет і оновіть сторінку.';throw new Error('no supabase')}
 const sb=window.supabase.createClient(URL_,KEY);
-let S={profile:null,accounts:[],payments:[]},tab='home',busy=false;
+let S={profile:null,accounts:[],payments:[]},tab='home',busy=false,uid,ver=0,key=null;
 
 const ok=r=>{if(r.error)throw r.error;return r.data};
-async function load(){
- const [p,a,y]=await Promise.all([sb.from('profiles').select('*').maybeSingle(),sb.from('accounts').select('*').order('name'),sb.from('payments').select('*').order('day')]);
- S={profile:ok(p),accounts:ok(a),payments:ok(y)};
+// ключ шифрування живе лише на пристрої (IndexedDB), сервер його не отримує
+const idb=(mode,fn)=>new Promise((res,rej)=>{const o=indexedDB.open('budget',1);o.onupgradeneeded=()=>o.result.createObjectStore('k');o.onerror=()=>rej(o.error);
+ o.onsuccess=()=>{const t=o.result.transaction('k',mode),r=fn(t.objectStore('k'));t.oncomplete=()=>{o.result.close();res(r.result)};t.onerror=()=>rej(t.error)}});
+const enc=new TextEncoder(),dec=new TextDecoder();
+const b64=u=>{let s='';for(const x of u)s+=String.fromCharCode(x);return btoa(s)},unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+// з пароля виходять два незалежні значення: одне для входу, друге для шифрування
+async function derive(email,password){
+ const base=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveBits']);
+ const bits=new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:enc.encode('moi-biudzhet:'+email),iterations:600000},base,512));
+ return{login:b64(bits.slice(0,32)),key:await crypto.subtle.importKey('raw',bits.slice(32),'AES-GCM',false,['encrypt','decrypt'])};
 }
-async function refresh(){try{await load();render()}catch(e){$('view').innerHTML='<p>Не вдалося завантажити дані.</p><button class="wide" data-act="retry">Спробувати ще раз</button>'}}
+async function seal(obj){const iv=crypto.getRandomValues(new Uint8Array(12)),c=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(JSON.stringify(obj))));return b64(iv)+'.'+b64(c)}
+async function open_(text){const[iv,c]=text.split('.').map(unb64);return JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv},key,c)))}
+async function load(){
+ const row=ok(await sb.from('vault').select('data,version').maybeSingle());
+ S=row?await open_(row.data):{profile:null,accounts:[],payments:[]};ver=row?row.version:0;
+}
+// усе зберігається одним записом; версія не дає двом пристроям затерти одне одного
+async function save(change){
+ const next=JSON.parse(JSON.stringify(S));change(next);
+ const data=await seal(next);
+ if(!ver)ok(await sb.from('vault').insert({data,version:1}));
+ else{const r=ok(await sb.from('vault').update({data,version:ver+1,updated_at:new Date().toISOString()}).eq('user_id',uid).eq('version',ver).select('version'));
+  if(!r.length){await load();render();throw new Error('stale')}}
+ S=next;ver++;
+}
+const upsert=(list,id,row)=>{const x=list.find(o=>o.id===id);if(x)Object.assign(x,row);else list.push({id:crypto.randomUUID(),...row})};
+async function refresh(){try{await load();if(uid)render()}catch(e){$('view').innerHTML='<p>Не вдалося завантажити дані.</p><button class="wide" data-act="retry">Спробувати ще раз</button>'}}
 
 function auth(msg=''){
  $('nav').hidden=true;
  $('view').innerHTML=`<h1>Мій бюджет</h1><p class="mut">Скільки можна витрачати щодня до зарплати.</p>
  <form id="auth"><label>Email<input name="email" type="email" autocomplete="email" required></label><label>Пароль (щонайменше 8 символів)<input name="password" type="password" minlength="8" autocomplete="current-password" required></label>
- <button class="wide pri" value="in">Увійти</button><button class="wide" value="up">Зареєструватися</button><div class="err">${esc(msg)}</div></form>`;
- $('auth').onsubmit=async e=>{e.preventDefault();const f=e.target.elements,c={email:f.email.value,password:f.password.value},up=e.submitter&&e.submitter.value==='up';
-  const r=up?await sb.auth.signUp(c):await sb.auth.signInWithPassword(c);
-  if(r.error)e.target.querySelector('.err').textContent=up?'Не вдалося зареєструватися: '+r.error.message:'Неправильний email або пароль.';
-  else if(!r.data.session)e.target.querySelector('.err').textContent='Підтвердьте email і увійдіть.';};
+ <button class="wide pri" value="in">Увійти</button><button class="wide" value="up">Зареєструватися</button><div class="err">${esc(msg)}</div></form>
+ <p class="mut">Дані шифруються на вашому пристрої. Забутий пароль відновити неможливо, і дані буде втрачено.</p>`;
+ $('auth').onsubmit=async e=>{e.preventDefault();const form_=e.target,f=form_.elements,err=form_.querySelector('.err'),up=e.submitter&&e.submitter.value==='up';
+  if(busy)return;busy=true;err.textContent='Зачекайте…';
+  try{const email=f.email.value.trim().toLowerCase(),d=await derive(email,f.password.value);
+   await idb('readwrite',s=>s.put(d.key,email));
+   const c={email,password:d.login},r=up?await sb.auth.signUp(c):await sb.auth.signInWithPassword(c);
+   if(r.error)err.textContent=up?'Не вдалося зареєструватися. Можливо, такий email уже є.':'Неправильний email або пароль.';
+   else if(!r.data.session)err.textContent='Підтвердьте email і увійдіть.';
+  }catch(x){err.textContent='Не вдалося увійти, спробуйте ще раз.'}
+  busy=false;};
 }
 
 function calc(){
@@ -84,7 +113,7 @@ function render(){
   <div class="card"><div class="row"><div class="grow">Є зараз</div>${fmt(c.cash)}</div><div class="row"><div class="grow">Ще сплатити</div>${fmt(c.unpaid)}</div><div class="row"><div class="grow">Відкласти</div>${fmt(c.p.savings_plan)}</div></div>
   <h2>Ще не сплачено</h2><div class="card">${c.due.map(x=>payRow(x)).join('')||'<div class="row mut">Нічого. Додайте платежі у вкладці «Платежі».</div>'}</div>
   ${c.done.length?`<h2>Сплачено</h2><div class="card">${c.done.map(x=>payRow(x,true)).join('')}</div>`:''}
-  <button class="wide pri" data-act="salary">Прийшла зарплата</button><button class="wide" data-act="settings">Налаштування</button><button class="wide" data-act="out">Вийти</button>`;
+  <button class="wide pri" data-act="salary">Прийшла зарплата</button><button class="wide" data-act="settings">Налаштування</button><button class="wide" data-act="out">Вийти</button><button class="wide" data-act="delete">Видалити акаунт</button>`;
  else if(tab==='payments')h=`<h1>Платежі</h1><button class="wide pri" data-act="payment">Додати платіж</button><div class="card">${S.payments.map(x=>payRow(x,x.paid_period===c.p.period_start)).join('')||'<div class="row mut">Наприклад: оренда, кредит, інтернет</div>'}</div>`;
  else h=`<h1>Гроші</h1><button class="wide pri" data-act="account">Додати рахунок чи готівку</button><div class="card">${S.accounts.map(a=>`<div class="row" data-act="account" data-id="${a.id}"><div class="grow">${esc(a.name)}<div class="mut">${a.kind==='debt'?'борг':a.kind==='cash'?'готівка':'рахунок'}${a.include?'':' · не враховується'}</div></div><div>${a.kind==='debt'?'−':''}${fmt(a.amount)} ${esc(a.currency)}</div></div>`).join('')||'<div class="row mut">Поки порожньо</div>'}</div>`;
  $('view').innerHTML=h;
@@ -94,8 +123,8 @@ function form(html,save,remove){
  d.innerHTML=`<form>${html}<button class="wide pri">Зберегти</button><button type="button" class="wide" data-x="close">Скасувати</button>${remove?'<button type="button" class="wide" data-x="del">Видалити</button>':''}<div class="err"></div></form>`;
  const f=d.firstChild,fail=()=>f.querySelector('.err').textContent='Не вдалося зберегти, спробуйте ще раз.';
  let saving=false,sure=false;
- f.onsubmit=async e=>{e.preventDefault();if(saving)return;saving=true;try{await save(f.elements);d.close();await refresh()}catch(x){saving=false;fail()}};
- f.onclick=async e=>{const x=e.target.dataset.x;if(x==='close')d.close();if(x==='del'){if(!sure){sure=true;e.target.textContent='Точно видалити?';return}try{await remove();d.close();await refresh()}catch(y){fail()}}};
+ f.onsubmit=async e=>{e.preventDefault();if(saving)return;saving=true;try{await save(f.elements);d.close();render()}catch(x){saving=false;fail()}};
+ f.onclick=async e=>{const x=e.target.dataset.x;if(x==='close')d.close();if(x==='del'){if(!sure){sure=true;e.target.textContent='Точно видалити?';return}try{await remove();d.close();render()}catch(y){fail()}}};
  d.showModal();
 }
 const field=(n,l,v='',x='inputmode="decimal"')=>`<label>${l}<input name="${n}" value="${esc(v)}" ${x}></label>`;
@@ -104,35 +133,32 @@ const profileData=f=>{const day=+f.day.value;return{salary:num(f.salary.value),s
 function setup(){
  $('nav').hidden=true;
  $('view').innerHTML=`<h1>Почнімо</h1><p class="mut">Три запитання, далі додасте рахунки й платежі.</p><form id="setup">${profileFields({})}<button class="wide pri">Далі</button><div class="err"></div></form>`;
- $('setup').onsubmit=async e=>{e.preventDefault();try{ok(await sb.from('profiles').upsert({...profileData(e.target.elements),period_start:iso(today())}));tab='money';await refresh()}catch(x){e.target.querySelector('.err').textContent='Не вдалося зберегти.'}};
+ $('setup').onsubmit=async e=>{e.preventDefault();try{const d=profileData(e.target.elements);tab='money';await save(n=>n.profile={...d,period_start:iso(today()),carry_over:0});render()}catch(x){e.target.querySelector('.err').textContent='Не вдалося зберегти.'}};
 }
 function accountForm(id){
  const a=S.accounts.find(x=>x.id===id)||{kind:'bank',currency:'PLN',rate:1,include:true,reserve:0,amount:''};
  form(field('name','Назва',a.name,'required')+field('amount','Сума',a.amount,'inputmode="decimal" required')+`<label>Тип<select name="kind">${[['bank','Рахунок'],['cash','Готівка'],['debt','Борг (кредитка)']].map(([v,n])=>`<option value="${v}" ${a.kind===v?'selected':''}>${n}</option>`).join('')}</select></label>`+field('currency','Валюта',a.currency,'maxlength="3" required')+field('rate','Курс до злотого (для PLN це 1)',a.rate),
-  async f=>{const row={name:f.name.value.trim(),amount:num(f.amount.value),kind:f.kind.value,currency:f.currency.value.trim().toUpperCase(),rate:num(f.rate.value)||1};
-   ok(id?await sb.from('accounts').update(row).eq('id',id):await sb.from('accounts').insert(row))},
-  id&&(async()=>ok(await sb.from('accounts').delete().eq('id',id))));
+  async f=>{const row={name:f.name.value.trim(),amount:num(f.amount.value),kind:f.kind.value,currency:f.currency.value.trim().toUpperCase(),rate:num(f.rate.value)||1,include:a.include,reserve:a.reserve};
+   await save(n=>upsert(n.accounts,id,row))},
+  id&&(()=>save(n=>{n.accounts=n.accounts.filter(o=>o.id!==id);n.payments.forEach(p=>{if(p.account_id===id)p.account_id=null})})));
 }
 function paymentForm(id){
  const x=S.payments.find(o=>o.id===id)||{};
  form(field('name','Назва',x.name,'required')+field('amount','Сума, zł',x.amount,'inputmode="decimal" required')+field('day','День місяця (можна порожньо)',x.day||'','type="number" min="1" max="31"')+`<label>Списувати з<select name="acc"><option value="">Не списувати</option>${S.accounts.map(a=>`<option value="${a.id}" ${x.account_id===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label>`,
   async f=>{const row={name:f.name.value.trim(),amount:num(f.amount.value),day:+f.day.value||null,account_id:f.acc.value||null};
-   ok(id?await sb.from('payments').update(row).eq('id',id):await sb.from('payments').insert(row))},
-  id&&(async()=>ok(await sb.from('payments').delete().eq('id',id))));
+   await save(n=>{upsert(n.payments,id,row);n.payments.sort((a,b)=>(a.day||99)-(b.day||99))})},
+  id&&(()=>save(n=>n.payments=n.payments.filter(o=>o.id!==id))));
 }
 // shift: додатний = витрачено (на кредитці росте борг)
-async function move(accId,sum){
- const a=S.accounts.find(x=>x.id===accId);if(!a)return;
- ok(await sb.from('accounts').update({amount:round(+a.amount+(a.kind==='debt'?sum:-sum)/a.rate)}).eq('id',a.id));
-}
+function move(n,accId,sum){const a=n.accounts.find(x=>x.id===accId);if(a)a.amount=round(+a.amount+(a.kind==='debt'?sum:-sum)/a.rate)}
 async function toggle(id,on){
- const x=S.payments.find(o=>o.id===id);if(!x||busy)return;busy=true;
- try{
-  const sum=on?+x.amount:+x.paid_amount||0;
-  ok(await sb.from('payments').update(on?{paid_period:S.profile.period_start,paid_amount:sum}:{paid_period:null,paid_amount:null}).eq('id',id));
-  await move(x.account_id,on?sum:-sum);
- }catch(e){alert('Не вдалося зберегти. Перевірте суму на рахунку.')}
- await refresh();busy=false;
+ if(busy)return;busy=true;
+ try{await save(n=>{const x=n.payments.find(o=>o.id===id);if(!x||on===(x.paid_period===n.profile.period_start))return;
+   const sum=on?+x.amount:+x.paid_amount||0;
+   x.paid_period=on?n.profile.period_start:null;x.paid_amount=on?sum:null;
+   move(n,x.account_id,on?sum:-sum)})}
+ catch(e){alert('Не вдалося зберегти, спробуйте ще раз.')}
+ render();busy=false;
 }
 document.addEventListener('change',e=>{if(e.target.dataset.pay)toggle(e.target.dataset.pay,e.target.checked)});
 document.addEventListener('click',async e=>{
@@ -140,17 +166,24 @@ document.addEventListener('click',async e=>{
  const{tab:t,act,id}=b.dataset;
  if(t){tab=t;render()}
  else if(act==='retry')refresh();
- else if(act==='out')await sb.auth.signOut();
+ else if(act==='out'){await idb('readwrite',s=>s.clear());await sb.auth.signOut()}
  else if(act==='account')accountForm(id);
  else if(act==='payment')paymentForm(id);
- else if(act==='settings')form(profileFields(S.profile),async f=>ok(await sb.from('profiles').update(profileData(f)).eq('user_id',S.profile.user_id)));
+ else if(act==='settings')form(profileFields(S.profile),async f=>{const d=profileData(f);await save(n=>Object.assign(n.profile,d))});
  else if(act==='salary')form('<p class="mut">Почнеться новий період: позначки «сплачено» знімуться.</p>'+field('sum','Скільки прийшло',S.profile.salary,'inputmode="decimal" required')+`<label>На рахунок<select name="acc">${S.accounts.filter(a=>a.kind!=='debt').map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}<option value="">Вже врахована в залишку</option></select></label>`,
-  async f=>{const t=iso(today());if(S.profile.period_start===t)throw 1;
-   ok(await sb.from('profiles').update({period_start:t,next_salary:iso(nextDay(S.profile.salary_day))}).eq('user_id',S.profile.user_id));
-   await move(f.acc.value,-num(f.sum.value))});
+  async f=>{const t=iso(today()),acc=f.acc.value,sum=num(f.sum.value);if(S.profile.period_start===t)throw 1;
+   await save(n=>{Object.assign(n.profile,{period_start:t,next_salary:iso(nextDay(n.profile.salary_day))});move(n,acc,-sum)})});
+ else if(act==='delete')form('<p>Акаунт і всі дані буде видалено назавжди. Щоб підтвердити, напишіть ВИДАЛИТИ.</p>'+field('word','Підтвердження','','required'),
+  async f=>{if(f.word.value.trim().toUpperCase()!=='ВИДАЛИТИ')throw 1;ok(await sb.rpc('delete_me'));await sb.auth.signOut({scope:'local'})});
 });
-let uid;
-sb.auth.onAuthStateChange((ev,session)=>{const id=session?.user.id||null;if(id===uid)return;uid=id;setTimeout(()=>id?refresh():auth(),0)});
+let email='';
+sb.auth.onAuthStateChange((ev,session)=>{const id=session?.user.id||null;if(id===uid)return;uid=id;email=session?.user.email||'';
+ setTimeout(async()=>{
+  if(!id){S={profile:null,accounts:[],payments:[]};ver=0;key=null;$('dlg').close?.();return auth()}
+  key=await idb('readonly',s=>s.get(email)).catch(()=>null);
+  if(!key)return sb.auth.signOut({scope:'local'});
+  refresh();
+ },0)});
 </script>
 </body>
 </html>
